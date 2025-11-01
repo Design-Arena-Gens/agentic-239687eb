@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Echoes of the Quiet World</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            overflow: hidden;
+            font-family: 'Arial', sans-serif;
+            background: #0a0a0a;
+        }
+
+        #canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 14px;
+            text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.8);
+            pointer-events: none;
+            z-index: 10;
+        }
+
+        #loading {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(135deg, #1a1a2e 0%, #0f0f1e 100%);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            z-index: 100;
+            transition: opacity 1s;
+        }
+
+        #loading.hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        .loader {
+            font-size: 24px;
+            margin-bottom: 20px;
+            animation: pulse 2s ease-in-out infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 0.4; }
+            50% { opacity: 1; }
+        }
+
+        .instructions {
+            margin-top: 20px;
+            text-align: center;
+            font-size: 14px;
+            opacity: 0.7;
+        }
+    </style>
+</head>
+<body>
+    <div id="loading">
+        <div class="loader">🌍 Echoes of the Quiet World</div>
+        <div class="instructions">
+            WASD or Arrow Keys to move<br>
+            Mouse to look around<br>
+            Click to start
+        </div>
+    </div>
+    <canvas id="canvas"></canvas>
+    <div id="ui">
+        <div id="biome">Biome: Meadow</div>
+        <div id="position"></div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/simplex-noise/2.4.0/simplex-noise.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+
+    <script>
+        // ==================== SETUP ====================
+        const canvas = document.getElementById('canvas');
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+        // Fog
+        scene.fog = new THREE.FogExp2(0x87ceeb, 0.015);
+
+        // Lighting
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+
+        const sunLight = new THREE.DirectionalLight(0xfff4e6, 0.8);
+        sunLight.position.set(50, 100, 50);
+        sunLight.castShadow = true;
+        sunLight.shadow.camera.left = -100;
+        sunLight.shadow.camera.right = 100;
+        sunLight.shadow.camera.top = 100;
+        sunLight.shadow.camera.bottom = -100;
+        sunLight.shadow.mapSize.width = 2048;
+        sunLight.shadow.mapSize.height = 2048;
+        scene.add(sunLight);
+
+        // ==================== NOISE & GENERATION ====================
+        const simplex = new SimplexNoise();
+        const CHUNK_SIZE = 32;
+        const VOXEL_SIZE = 2;
+        const VIEW_DISTANCE = 3;
+
+        const chunks = new Map();
+        const voxelGeometry = new THREE.BoxGeometry(VOXEL_SIZE, VOXEL_SIZE, VOXEL_SIZE);
+
+        // Materials
+        const materials = {
+            grass: new THREE.MeshLambertMaterial({ color: 0x4a7c4e }),
+            dirt: new THREE.MeshLambertMaterial({ color: 0x8b6f47 }),
+            stone: new THREE.MeshLambertMaterial({ color: 0x808080 }),
+            water: new THREE.MeshLambertMaterial({ color: 0x4a90e2, transparent: true, opacity: 0.7 }),
+            sand: new THREE.MeshLambertMaterial({ color: 0xe0c080 }),
+            snow: new THREE.MeshLambertMaterial({ color: 0xffffff }),
+            wood: new THREE.MeshLambertMaterial({ color: 0x654321 }),
+            leaves: new THREE.MeshLambertMaterial({ color: 0x2d5016 }),
+            roof: new THREE.MeshLambertMaterial({ color: 0x8b4513 })
+        };
+
+        function getHeight(x, z) {
+            const scale1 = 0.02;
+            const scale2 = 0.05;
+            const scale3 = 0.1;
+
+            let height = simplex.noise2D(x * scale1, z * scale1) * 30;
+            height += simplex.noise2D(x * scale2, z * scale2) * 10;
+            height += simplex.noise2D(x * scale3, z * scale3) * 5;
+
+            return height;
+        }
+
+        function getMoisture(x, z) {
+            return simplex.noise2D(x * 0.03 + 1000, z * 0.03 + 1000);
+        }
+
+        function getBiome(height, moisture) {
+            if (height < -2) return 'water';
+            if (height < 0) return 'sand';
+            if (height > 25) return 'snow';
+            if (height > 15) return 'stone';
+            if (moisture > 0.3) return 'forest';
+            return 'meadow';
+        }
+
+        function createTree(x, y, z, chunkMesh) {
+            const trunkHeight = 4 + Math.floor(Math.random() * 3);
+
+            for (let i = 0; i < trunkHeight; i++) {
+                const voxel = new THREE.Mesh(voxelGeometry, materials.wood);
+                voxel.position.set(x, y + i * VOXEL_SIZE, z);
+                voxel.castShadow = true;
+                voxel.receiveShadow = true;
+                chunkMesh.add(voxel);
+            }
+
+            const leafY = y + trunkHeight * VOXEL_SIZE;
+            const leafRadius = 2;
+
+            for (let lx = -leafRadius; lx <= leafRadius; lx++) {
+                for (let ly = 0; ly < 3; ly++) {
+                    for (let lz = -leafRadius; lz <= leafRadius; lz++) {
+                        if (Math.random() > 0.3 && (lx*lx + lz*lz) <= leafRadius * leafRadius) {
+                            const leaf = new THREE.Mesh(voxelGeometry, materials.leaves);
+                            leaf.position.set(x + lx * VOXEL_SIZE, leafY + ly * VOXEL_SIZE, z + lz * VOXEL_SIZE);
+                            leaf.castShadow = true;
+                            chunkMesh.add(leaf);
+                        }
+                    }
+                }
+            }
+        }
+
+        function createHut(x, y, z, chunkMesh) {
+            const hutSize = 3;
+            const hutHeight = 3;
+
+            for (let hx = 0; hx < hutSize; hx++) {
+                for (let hz = 0; hz < hutSize; hz++) {
+                    for (let hy = 0; hy < hutHeight; hy++) {
+                        if (hy === 0 || hx === 0 || hx === hutSize - 1 || hz === 0 || hz === hutSize - 1) {
+                            const wall = new THREE.Mesh(voxelGeometry, materials.wood);
+                            wall.position.set(x + hx * VOXEL_SIZE, y + hy * VOXEL_SIZE, z + hz * VOXEL_SIZE);
+                            wall.castShadow = true;
+                            wall.receiveShadow = true;
+                            chunkMesh.add(wall);
+                        }
+                    }
+                }
+            }
+
+            for (let hx = -1; hx <= hutSize; hx++) {
+                for (let hz = -1; hz <= hutSize; hz++) {
+                    const roof = new THREE.Mesh(voxelGeometry, materials.roof);
+                    roof.position.set(x + hx * VOXEL_SIZE, y + hutHeight * VOXEL_SIZE, z + hz * VOXEL_SIZE);
+                    roof.castShadow = true;
+                    chunkMesh.add(roof);
+                }
+            }
+
+            const torchLight = new THREE.PointLight(0xffa500, 0.5, 20);
+            torchLight.position.set(x + VOXEL_SIZE, y + hutHeight * VOXEL_SIZE + 3, z + VOXEL_SIZE);
+            chunkMesh.add(torchLight);
+        }
+
+        function generateChunk(chunkX, chunkZ) {
+            const chunkKey = `${chunkX},${chunkZ}`;
+            if (chunks.has(chunkKey)) return chunks.get(chunkKey);
+
+            const chunkMesh = new THREE.Group();
+
+            for (let x = 0; x < CHUNK_SIZE; x++) {
+                for (let z = 0; z < CHUNK_SIZE; z++) {
+                    const worldX = chunkX * CHUNK_SIZE + x;
+                    const worldZ = chunkZ * CHUNK_SIZE + z;
+
+                    const height = getHeight(worldX, worldZ);
+                    const moisture = getMoisture(worldX, worldZ);
+                    const biome = getBiome(height, moisture);
+
+                    let material = materials.grass;
+                    if (biome === 'water') material = materials.water;
+                    else if (biome === 'sand') material = materials.sand;
+                    else if (biome === 'stone') material = materials.stone;
+                    else if (biome === 'snow') material = materials.snow;
+                    else if (biome === 'forest') material = materials.grass;
+
+                    const voxelHeight = Math.floor(height / VOXEL_SIZE);
+
+                    for (let y = 0; y <= Math.max(voxelHeight, 0); y++) {
+                        const voxel = new THREE.Mesh(voxelGeometry, y === voxelHeight ? material : materials.dirt);
+                        voxel.position.set(worldX * VOXEL_SIZE, y * VOXEL_SIZE, worldZ * VOXEL_SIZE);
+                        voxel.castShadow = true;
+                        voxel.receiveShadow = true;
+                        chunkMesh.add(voxel);
+                    }
+
+                    if (biome === 'forest' && Math.random() > 0.92 && height > 2) {
+                        createTree(worldX * VOXEL_SIZE, (voxelHeight + 1) * VOXEL_SIZE, worldZ * VOXEL_SIZE, chunkMesh);
+                    }
+
+                    if ((biome === 'meadow' || biome === 'forest') && Math.random() > 0.995 && height > 2) {
+                        createHut(worldX * VOXEL_SIZE, (voxelHeight + 1) * VOXEL_SIZE, worldZ * VOXEL_SIZE, chunkMesh);
+                    }
+                }
+            }
+
+            scene.add(chunkMesh);
+            chunks.set(chunkKey, chunkMesh);
+            return chunkMesh;
+        }
+
+        function updateChunks(playerX, playerZ) {
+            const currentChunkX = Math.floor(playerX / (CHUNK_SIZE * VOXEL_SIZE));
+            const currentChunkZ = Math.floor(playerZ / (CHUNK_SIZE * VOXEL_SIZE));
+
+            const chunksToKeep = new Set();
+
+            for (let x = -VIEW_DISTANCE; x <= VIEW_DISTANCE; x++) {
+                for (let z = -VIEW_DISTANCE; z <= VIEW_DISTANCE; z++) {
+                    const chunkX = currentChunkX + x;
+                    const chunkZ = currentChunkZ + z;
+                    const chunkKey = `${chunkX},${chunkZ}`;
+                    chunksToKeep.add(chunkKey);
+
+                    if (!chunks.has(chunkKey)) {
+                        generateChunk(chunkX, chunkZ);
+                    }
+                }
+            }
+
+            for (const [key, chunk] of chunks.entries()) {
+                if (!chunksToKeep.has(key)) {
+                    scene.remove(chunk);
+                    chunks.delete(key);
+                }
+            }
+        }
+
+        // ==================== PLAYER ====================
+        const player = {
+            position: new THREE.Vector3(0, 50, 0),
+            velocity: new THREE.Vector3(0, 0, 0),
+            rotation: new THREE.Vector2(0, 0),
+            speed: 0.3,
+            jumpStrength: 0.5,
+            grounded: false
+        };
+
+        camera.position.copy(player.position);
+
+        const keys = {};
+        document.addEventListener('keydown', (e) => keys[e.key.toLowerCase()] = true);
+        document.addEventListener('keyup', (e) => keys[e.key.toLowerCase()] = false);
+
+        let mouseMovement = { x: 0, y: 0 };
+        let pointerLocked = false;
+
+        canvas.addEventListener('click', () => {
+            canvas.requestPointerLock();
+        });
+
+        document.addEventListener('pointerlockchange', () => {
+            pointerLocked = document.pointerLockElement === canvas;
+        });
+
+        document.addEventListener('mousemove', (e) => {
+            if (pointerLocked) {
+                mouseMovement.x = e.movementX;
+                mouseMovement.y = e.movementY;
+            }
+        });
+
+        function getGroundHeight(x, z) {
+            const height = getHeight(x / VOXEL_SIZE, z / VOXEL_SIZE);
+            return Math.floor(height / VOXEL_SIZE) * VOXEL_SIZE + VOXEL_SIZE;
+        }
+
+        function updatePlayer() {
+            player.rotation.x -= mouseMovement.x * 0.002;
+            player.rotation.y -= mouseMovement.y * 0.002;
+            player.rotation.y = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, player.rotation.y));
+            mouseMovement.x = 0;
+            mouseMovement.y = 0;
+
+            const direction = new THREE.Vector3();
+
+            if (keys['w'] || keys['arrowup']) direction.z -= 1;
+            if (keys['s'] || keys['arrowdown']) direction.z += 1;
+            if (keys['a'] || keys['arrowleft']) direction.x -= 1;
+            if (keys['d'] || keys['arrowright']) direction.x += 1;
+
+            if (direction.length() > 0) {
+                direction.normalize();
+
+                const rotatedDirection = new THREE.Vector3();
+                rotatedDirection.x = direction.x * Math.cos(player.rotation.x) - direction.z * Math.sin(player.rotation.x);
+                rotatedDirection.z = direction.x * Math.sin(player.rotation.x) + direction.z * Math.cos(player.rotation.x);
+
+                player.position.x += rotatedDirection.x * player.speed;
+                player.position.z += rotatedDirection.z * player.speed;
+
+                if (player.grounded) {
+                    playFootstep();
+                }
+            }
+
+            const groundHeight = getGroundHeight(player.position.x, player.position.z);
+
+            if (player.position.y > groundHeight + 2) {
+                player.velocity.y -= 0.02;
+            } else {
+                player.position.y = groundHeight + 2;
+                player.velocity.y = 0;
+                player.grounded = true;
+            }
+
+            player.position.y += player.velocity.y;
+
+            camera.position.copy(player.position);
+            camera.rotation.order = 'YXZ';
+            camera.rotation.y = player.rotation.x;
+            camera.rotation.x = player.rotation.y;
+
+            updateChunks(player.position.x, player.position.z);
+
+            const biomeType = getBiome(
+                getHeight(player.position.x / VOXEL_SIZE, player.position.z / VOXEL_SIZE),
+                getMoisture(player.position.x / VOXEL_SIZE, player.position.z / VOXEL_SIZE)
+            );
+            document.getElementById('biome').textContent = `Biome: ${biomeType.charAt(0).toUpperCase() + biomeType.slice(1)}`;
+            document.getElementById('position').textContent = `Position: ${Math.floor(player.position.x)}, ${Math.floor(player.position.z)}`;
+
+            updateAudio(biomeType);
+        }
+
+        // ==================== AUDIO ====================
+        let audioStarted = false;
+        let currentBiome = 'meadow';
+        let footstepInterval = 0;
+
+        const synths = {
+            water: null,
+            forest: null,
+            meadow: null,
+            stone: null,
+            snow: null
+        };
+
+        const panner = new Tone.Panner3D(0, 0, 0);
+
+        async function initAudio() {
+            if (audioStarted) return;
+
+            await Tone.start();
+            audioStarted = true;
+
+            const reverb = new Tone.Reverb({
+                decay: 4,
+                wet: 0.3
+            }).toDestination();
+
+            await reverb.generate();
+
+            synths.water = new Tone.Synth({
+                oscillator: { type: 'sine' },
+                envelope: { attack: 2, decay: 1, sustain: 0.5, release: 2 }
+            }).connect(reverb);
+
+            synths.forest = new Tone.Synth({
+                oscillator: { type: 'triangle' },
+                envelope: { attack: 1.5, decay: 1, sustain: 0.6, release: 2 }
+            }).connect(reverb);
+
+            synths.meadow = new Tone.Synth({
+                oscillator: { type: 'sine' },
+                envelope: { attack: 1, decay: 0.5, sustain: 0.7, release: 1 }
+            }).connect(reverb);
+
+            synths.stone = new Tone.Synth({
+                oscillator: { type: 'square' },
+                envelope: { attack: 0.5, decay: 0.3, sustain: 0.4, release: 1 }
+            }).connect(reverb);
+
+            synths.snow = new Tone.Synth({
+                oscillator: { type: 'sine' },
+                envelope: { attack: 2, decay: 1.5, sustain: 0.8, release: 2.5 }
+            }).connect(reverb);
+
+            document.getElementById('loading').classList.add('hidden');
+        }
+
+        canvas.addEventListener('click', initAudio, { once: true });
+
+        const biomeNotes = {
+            water: ['C3', 'E3', 'G3', 'B3'],
+            forest: ['D3', 'F3', 'A3', 'C4'],
+            meadow: ['E3', 'G3', 'B3', 'D4'],
+            stone: ['F2', 'A2', 'C3', 'E3'],
+            snow: ['A3', 'C4', 'E4', 'G4'],
+            sand: ['E3', 'G3', 'B3', 'D4']
+        };
+
+        let lastNoteTime = 0;
+
+        function updateAudio(biome) {
+            if (!audioStarted) return;
+
+            if (biome !== currentBiome) {
+                currentBiome = biome;
+            }
+
+            const now = Tone.now();
+            if (now - lastNoteTime > 3 + Math.random() * 2) {
+                const notes = biomeNotes[biome] || biomeNotes.meadow;
+                const note = notes[Math.floor(Math.random() * notes.length)];
+                const synth = synths[biome] || synths.meadow;
+
+                if (synth) {
+                    synth.triggerAttackRelease(note, '2n', now, 0.1);
+                }
+
+                lastNoteTime = now;
+            }
+        }
+
+        function playFootstep() {
+            if (!audioStarted) return;
+
+            footstepInterval++;
+            if (footstepInterval % 20 === 0) {
+                const notes = biomeNotes[currentBiome] || biomeNotes.meadow;
+                const note = notes[Math.floor(Math.random() * notes.length)];
+                const synth = synths[currentBiome] || synths.meadow;
+
+                if (synth) {
+                    synth.triggerAttackRelease(note, '32n', Tone.now(), 0.05);
+                }
+            }
+        }
+
+        // ==================== ANIMATION ====================
+        function animate() {
+            requestAnimationFrame(animate);
+
+            updatePlayer();
+
+            const time = Date.now() * 0.0001;
+            sunLight.position.x = Math.sin(time * 0.5) * 100;
+            sunLight.position.z = Math.cos(time * 0.5) * 100;
+
+            renderer.render(scene, camera);
+        }
+
+        // ==================== INITIALIZATION ====================
+        updateChunks(0, 0);
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
